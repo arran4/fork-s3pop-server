@@ -181,7 +181,7 @@ func (s Store) List(ctx context.Context, prefix string, accept func(string) bool
 		for _, entry := range page.Contents {
 			key := aws.ToString(entry.Key)
 			if page.EncodingType == types.EncodingTypeUrl {
-				key, err = url.PathUnescape(key)
+				key, err = url.QueryUnescape(key)
 				if err != nil {
 					return nil, errors.New("storage returned an invalid encoded object key")
 				}

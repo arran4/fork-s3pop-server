@@ -60,6 +60,7 @@ func TestPaginatedListingWithoutAWSFiles(t *testing.T) {
 			_, _ = io.WriteString(w, "<IsTruncated>false</IsTruncated>")
 			writeListEntry(w, "a%2F00000")
 			writeListEntry(w, "a%2Fnested%2Fsame%20%2B%252F.eml")
+			writeListEntry(w, "a%2Fnested%2Fspace+plus%2B.eml")
 			writeListEntry(w, "outside%2Fsecret")
 		default:
 			t.Error("unexpected continuation token")
@@ -77,7 +78,7 @@ func TestPaginatedListingWithoutAWSFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result) != 1001 || result[0].Key != "a/00000" || result[len(result)-1].Key != "a/nested/same +%2F.eml" {
+	if len(result) != 1002 || result[0].Key != "a/00000" || result[1000].Key != "a/nested/same +%2F.eml" || result[1001].Key != "a/nested/space plus+.eml" {
 		t.Fatalf("incorrect results from all pages (got %d objects)", len(result))
 	}
 	requestMu.Lock()
