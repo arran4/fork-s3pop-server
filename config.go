@@ -27,6 +27,7 @@ type serverConfig struct {
 	Storage          map[string]backend.Config `json:"storage"`
 	Mailboxes        map[string]mailboxConfig  `json:"mailboxes"`
 	Auth             authConfig                `json:"auth"`
+	State            *stateConfig              `json:"state"`
 }
 
 func parseConfig(data []byte) (serverConfig, error) {
@@ -56,7 +57,7 @@ func parseConfig(data []byte) (serverConfig, error) {
 }
 
 func legacyConfigError() error {
-	return errors.New("legacy S3 configuration detected; use the new example, choose read-only to preserve source objects, and configure account-to-mailbox mappings")
+	return errors.New("legacy S3 configuration detected; use the new example, choose read-only or immutable to preserve source objects, and configure account-to-mailbox mappings")
 }
 
 func loadConfig(path string) (serverConfig, error) {
@@ -136,6 +137,9 @@ func buildServer(ctx context.Context, cfg serverConfig) (*popServer, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := applyState(ctx, specs, cfg.State); err != nil {
+		return nil, err
+	}
 	auth, err := buildAuthenticator(ctx, cfg.Auth, specs)
 	if err != nil {
 		return nil, err
@@ -144,6 +148,28 @@ func buildServer(ctx context.Context, cfg serverConfig) (*popServer, error) {
 		auth: auth, idleTimeout: time.Duration(cfg.IdleTimeout) * time.Second,
 		operationTimeout: time.Duration(cfg.OperationTimeout) * time.Second,
 	}, nil
+}
+
+func applyState(ctx context.Context, specs map[string]mailboxSpec, cfg *stateConfig) error {
+	var state deletionState
+	for name, spec := range specs {
+		if !maildropModes[spec.mode].needsState {
+			continue
+		}
+		if state == nil {
+			var err error
+			state, err = openState(ctx, cfg)
+			if err != nil {
+				return fmt.Errorf("mailbox %q: %w", name, err)
+			}
+		}
+		spec.state = state
+		specs[name] = spec
+	}
+	if cfg != nil && state == nil {
+		return errors.New("the configured maildrop modes do not use a state backend; remove state")
+	}
+	return nil
 }
 
 // hashPassword reads from stdin to keep the password out of process arguments.

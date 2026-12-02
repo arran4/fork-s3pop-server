@@ -41,6 +41,7 @@ Keep each object as a complete email, including headers, a blank separator and i
 | Mode | Committed deletion | Storage permissions | Local state |
 | --- | --- | --- | --- |
 | `direct` (default) | Deletes the listed object with an ETag-conditional request on `QUIT`. AWS S3 versioned buckets normally add a delete marker. | List bucket at the configured prefix, get/head objects, conditional delete | None |
+| `immutable` | Records logical deletions on `QUIT`. Source objects remain intact. | List and get objects | File containing identities of committed deletions |
 | `read-only` | Rejects `DELE`. | List and get objects | None |
 
 `DELE` marks a message in the transaction, `RSET` clears marks, and dropping the connection discards them. After authentication, the server follows all listing pages and assigns stable numbers for that session in modification-time and full-key order. UIDLs remain stable across restarts for unchanged objects. A changed ETag, size or listed modification time produces a different UIDL. For direct mode, the server checks the snapshot identity before deleting and sends `If-Match` so a changed ETag fails atomically. Providers may expose the same ETag for a replacement with the same content. Use unique keys and avoid overwriting them. A failed or partial direct update returns `-ERR`.
@@ -49,7 +50,19 @@ Messages stream on demand. `LIST` and `STAT` can require reading the selected me
 
 Archive, provider-metadata and local-spool modes are extension opportunities. Metadata/tag filters and aggregation of multiple sources into one mailbox are also currently unsupported.
 
-Legacy `s3Bucket`, `s3Endpoint`, `s3ForcePathStyle` and old mailbox-layout settings are rejected. Translate the old bucket and prefix to an explicit mailbox and use `read-only` unless you intend to grant remote delete permission. The old spool and index require no migration.
+Legacy `s3Bucket`, `s3Endpoint`, `s3ForcePathStyle` and old mailbox-layout settings are rejected. Translate the old bucket and prefix to an explicit mailbox. Use `immutable` to retain logical deletions or `read-only` to reject them. The old spool and index require no migration. Previously hidden messages still present in the bucket can appear again, so review the selected bucket or prefix before opening it in a mail client.
+
+### Immutable state
+
+Set the mailbox's `mode` to `immutable` and add this top-level setting to the configuration:
+
+```json
+"state": { "type": "file", "path": "/var/lib/s3pop/deleted.json" }
+```
+
+Create the parent directory before starting the server and give the server account exclusive write access. The file is created when the first deletion is committed. One server process can share the file among multiple immutable mailboxes. Use a separate state file for each process. Back it up to preserve hidden messages across restarts and upgrades. For Docker, mount the writable parent directory at `/var/lib/s3pop` because state updates atomically replace the file. The configured storage connection still needs only list and get access.
+
+The file records the service namespace, bucket, full key, ETag, size and last modification time for each committed deletion. A replacement with a changed identity is visible again. Use a new key for each delivery because the provider can expose identical identity fields for a reused key. State grows with committed deletions. Use a storage lifecycle policy if you also need to expire old source objects independently of POP3.
 
 ## Listening and timeouts
 
@@ -124,7 +137,7 @@ Attach this identity policy to the dedicated reader role or user. This example a
 }
 ```
 
-For one server per bucket, a simpler bucket-scoped policy can omit the ListBucket condition and use `arn:aws:s3:::my-email-bucket/*` for GetObject. Read-only mode needs no write permissions. Direct mode needs s3:DeleteObject on the selected object ARNs in addition to s3:GetObject, which covers HeadObject. Apply an IAM or bucket-policy condition requiring the If-Match header for direct-mode deletes. SSE-KMS storage may require additional KMS permissions; use SSE-S3 for this example. See [S3 IAM examples](https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-policies-s3.html).
+For one server per bucket, a simpler bucket-scoped policy can omit the ListBucket condition and use `arn:aws:s3:::my-email-bucket/*` for GetObject. Read-only and immutable modes need only list and get access. Direct mode needs `s3:DeleteObject` on the selected object ARNs in addition to `s3:GetObject`, which covers HeadObject. Apply an IAM or bucket-policy condition requiring `If-Match` for direct-mode deletes. SSE-KMS storage may require additional KMS permissions. This example uses SSE-S3. [S3 IAM examples](https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-policies-s3.html)
 
 ## Cloudflare Email Routing with R2
 
@@ -135,7 +148,7 @@ Cloudflare Email Routing can hand an incoming message to an Email Worker. R2 alo
 3. Create a Worker with an email handler, and add an R2 bucket binding named `MAIL_BUCKET` pointing to that bucket (Dashboard: Worker settings/bindings, or Wrangler configuration below).
 4. Deploy the Worker. In Email Routing, configure explicit custom address rules for `alice@example.com` and `bob@example.com` to send to this Worker. Do not enable catch-all unless you intentionally handle it.
 5. In the R2 API token management page, create a token with **Object Read only**, scoped to this bucket. Copy the generated S3 Access Key ID, Secret Access Key and account endpoint. These are not a general Cloudflare API bearer token. The Worker writes through its R2 binding and does not need those credentials. The reader credential is bucket-scoped; keep each deployment accessible only to trusted clients.
-6. Configure the POP3 server with the R2 endpoint, path style, region `auto` and read-only mode for this mailbox.
+6. Configure the POP3 server with the R2 endpoint, path style and region `auto`. Choose `immutable` to keep a local deletion record or `read-only` to reject deletion.
 
 ### Example Worker (index.js)
 
@@ -182,7 +195,7 @@ For Wrangler deployment, authenticate and run `npx wrangler deploy` from the dir
 See [Email Routing setup](https://developers.cloudflare.com/email-service/get-started/route-emails/), [email handler API](https://developers.cloudflare.com/email-service/api/route-emails/email-handler/), [R2 binding API](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/) and [R2 token setup](https://developers.cloudflare.com/r2/api/tokens/).
 
 
-Configure R2 under the chosen storage connection with its S3 API origin, `"region": "auto"` and `"pathStyle": true`. Select `"mode": "read-only"` for the mailbox. Use the S3 Access Key ID and Secret Access Key issued for the bucket, distinct from the Cloudflare API bearer token.
+Configure R2 under the chosen storage connection with its S3 API origin, `"region": "auto"` and `"pathStyle": true`. Use the S3 Access Key ID and Secret Access Key issued for the bucket, distinct from the Cloudflare API bearer token. Direct mode requires conditional `DeleteObject`, which R2 does not advertise. [R2 S3 API compatibility](https://developers.cloudflare.com/r2/api/s3/api/)
 
 ## Docker
 
