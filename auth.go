@@ -16,8 +16,9 @@ type authenticator interface {
 }
 
 type authConfig struct {
-	Type  string                   `json:"type"`
-	Users map[string]accountConfig `json:"users"`
+	Type       string                   `json:"type"`
+	Users      map[string]accountConfig `json:"users"`
+	AccessKeys map[string]string        `json:"accessKeys"`
 }
 
 type accountConfig struct {
@@ -38,7 +39,8 @@ type configuredAuth struct {
 var errAuthentication = errors.New("authentication failed")
 
 var authFactories = map[string]func(context.Context, authConfig, map[string]mailboxSpec) (authenticator, error){
-	"configured": newConfiguredAuth,
+	"configured":      newConfiguredAuth,
+	"s3-pass-through": newPassThroughAuth,
 }
 
 func buildAuthenticator(ctx context.Context, cfg authConfig, specs map[string]mailboxSpec) (authenticator, error) {
@@ -61,6 +63,9 @@ func configuredPasswordHash(password []byte) (string, error) {
 }
 
 func newConfiguredAuth(ctx context.Context, cfg authConfig, specs map[string]mailboxSpec) (authenticator, error) {
+	if cfg.AccessKeys != nil {
+		return nil, errors.New("accessKeys is only supported with s3-pass-through authentication")
+	}
 	if len(cfg.Users) == 0 {
 		return nil, errors.New("configured authentication requires at least one user with a bcrypt password hash and mailbox")
 	}

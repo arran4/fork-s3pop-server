@@ -34,13 +34,13 @@ func TestConfigurationAndMailboxLayouts(t *testing.T) {
 			t.Errorf("%s selects %q = %t", test.box, test.key, got)
 		}
 	}
-	if a, _ := c.address(); a != "127.0.0.1:5110" {
+	if a, _ := c.addresses(); len(a) != 1 || a[0] != "127.0.0.1:5110" {
 		t.Fatalf("native default address: %q", a)
 	}
 	if err := c.applyListenOverrides("::1", 1110); err != nil {
 		t.Fatal(err)
 	}
-	if a, _ := c.address(); a != "[::1]:1110" {
+	if a, _ := c.addresses(); len(a) != 1 || a[0] != "[::1]:1110" {
 		t.Fatalf("IPv6 address: %q", a)
 	}
 }
