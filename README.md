@@ -1,224 +1,210 @@
 # S3 POP3 Server
 
-This program is part of a solution to allow you to use AWS S3 or S3-compatible services (like Cloudflare R2) to provide yourself with a cheap and functional custom email address. It enables you to read email delivered to an S3 bucket by a routing service like Amazon Web Services (AWS) Simple Email Service (SES) or Cloudflare Email Routing in a standard mail reader such as Thunderbird or Windows Mail.
-The program works by running a local POP3 server which downloads emails stored in raw MIME format in an S3 Bucket and presents them to your mail client as if it were a standard POP3 email server.
+S3 POP3 Server lets a POP3 mail client retrieve raw MIME messages stored in AWS S3 or S3-compatible storage. AWS SES or a Cloudflare Email Routing Worker can deliver incoming mail into the bucket. Use your chosen SMTP provider for outgoing mail.
 
-Installation instructions are below. To use the application once installed you simply need to make sure it is running when you check your email with your mail client. 
+## Quick start
 
-Setting up your email in this way could work for you if some or all of the below are true:
-- You already use (or want to use) AWS S3 or an S3-compatible service (like Cloudflare R2) to host your website or store your data.
-- Your budget is limited or you want to save money.
-- You mainly want to access your email from one computer (not your phone.) Currently if you are using this program  marking your emails read on one computer would not mark them as read on another. There is currently no mobile version of this app available though if you would like to help write one pull requests are welcome. 
-- You want to separate your email receiving and storing infrastructure from your sending provider. Note that this server only handles receiving email (POP3); you must handle email sending (SMTP) through your chosen provider.
-- You either have some technical nouse yourself or know someone who does and who is willing to help you set this up.
+1. Download the server binary and copy `server-config.json.example` to `server-config.json`.
+2. Create a private bucket or dedicate a prefix to raw email. Set `mailboxes.inbox.bucket` and, for a prefix, set `prefix` to its exact value, including any trailing slash.
+3. Generate a bcrypt password hash. In Bash, read the password without terminal echo or a command-line argument, then copy the resulting hash into `auth.users.reader.passwordHash`.
 
-You can contact me by email  on fractal dot mango at gmail dot com if you have questions.
+   ```bash
+   read -rs -p 'POP3 password: ' pop_password; printf '\n'
+   printf '%s\n' "$pop_password" | ./s3pop-server -hash-password
+   unset pop_password
+   ```
 
-If you want someone to set this up for you I am happy to do so for a small fee.
+4. Configure storage credentials. On AWS, the AWS SDK can use a role, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or an optional shared profile. For an S3-compatible service, configure its endpoint, region and addressing style under `storage`. Keep secrets outside the JSON.
+5. Start `./s3pop-server -config server-config.json` and configure your client for POP3 on `127.0.0.1:5110`. The username in the example is `reader`. Start with a test message and set your client's “leave messages on server” option if you want to retain messages in `direct` mode.
 
-## Solution Details
-You will need
- - An AWS Account (aws.amazon.com)
- - Your own registered domain. This can be with AWS or another provider, though it will be easier if you use AWS name servers (even if your registrar is someone else). I recommend [VentraIP] (https://ventraip.com.au) for getting a domain if you are in Australia.
+The stock example uses `read-only` as a safe starting point. When `mode` is omitted, the server uses `direct`. A successful POP3 `QUIT` can remove objects in direct mode. Use a dedicated mail bucket or prefix and grant the runtime only the permissions for the chosen mode.
 
-In these instructions I will assume you have setup an AWS account and purchased a domain from the registrar of your choice. There are several steps to implementing this solution. Initial setup is a little complex however once it is setup you will have a cheap and easily maintainable solution.
+### Storage and mailbox configuration
 
-At present the instructions assume some familiarity with AWS usage and configuring email clients. Expanding the documentation is one of the current todo items for this project.
-### Server Configuration
-#### Bucket configuration
- - Create an s3 bucket for storing your emails something like mail.mydomainname.com is a good thing to name it.
- - Create an IAM Role using AmazonS3ReadOnlyAccess (edit to be specific to your mail bucket for extra security).
- - Create a new IAM user with Access Key and Secret key that uses your new role.
- - Put these new credentials in your credentials file in the .aws folder in your home directory. Set you aws-region in your config file in this same directory to be the same as your bucket region (ap-southeast-2 if you are in Sydney)
- #### DNS Setup (Optional, only if you are using route53 for DNS)
-  - Set up your domain to use AWS nameservers if it does not already-  
- #### Email Sending (SMTP Setup)
- - Email sending is handled outside of this server by your chosen provider (e.g., AWS SES, Mailgun, SendGrid, etc.). Configure your email client to use their SMTP settings.
- #### Email Receiving (Server Setup)
- - Set up a rule set to deliver emails sent to your desired email address to your s3 bucket.
- #### POP3 Server Config
- - Download the zip in releases and unzip into a directory you want to keep it
- - Edit your server-config.json (in the root directory of your install), set the bucket name to the name of your bucket. Note the port (or choose your own) for use in configuring your client.
- - If you are using an S3-compatible service like Cloudflare R2, you can also set `s3Endpoint` to your custom endpoint URL and `s3ForcePathStyle` to true if required.
- - Optionally set the program to start when your os starts
+| Setting | Behaviour |
+| --- | --- |
+| `storage.<name>` | A named S3-compatible connection. Omit `endpoint` for AWS S3. Set `endpoint` to an HTTP(S) origin and `pathStyle` to suit a custom provider. |
+| `region`, `profile` | Optional connection settings. The default chain can supply an AWS region, with `us-east-1` as a fallback. An explicit `profile` selects a shared AWS profile. |
+| `accessKeyEnv`, `secretKeyEnv`, `sessionTokenEnv` | Names of environment variables for per-connection static credentials. Set the first two together. An optional named token supports temporary credentials. Use this option or `profile` for a given connection. |
+| `conditionalDelete` | Defaults to true for standard AWS S3 and false for custom origins. Set to true on a custom provider only after verifying atomic `DeleteObject` with an ETag `If-Match` precondition there. |
+| `mailboxes.<name>` | A mailbox with a `bucket` and optional `storage` name. If one connection exists, `storage` can be omitted. |
+| `prefix`, `recipient` | The defaults select the bucket root. `prefix` is a literal prefix, including non-slash prefixes such as `incoming-`. A configured `recipient` adds one literal segment plus `/` to the optional slash-terminated base prefix. |
+| `nonrecursive`, `suffix` | Search nested objects by default. Set `nonrecursive` to match one level below the prefix. An optional literal filename suffix such as `.eml` filters results. Leave it empty for extensionless SES objects. |
+| `auth.users.<username>` | Each configured account has a bcrypt `passwordHash` and an explicit `mailbox` name. Multiple accounts can share a mailbox. The POP3 username can differ from the email recipient. |
 
-You can also run the program passing command line arguments for the configuration and port which overrides both configuration file and environment variables.
+Configure custom endpoints in the connection's `endpoint` field. The server ignores SDK S3 endpoint overrides. Connections to the same custom service should use the same endpoint hostname and port so the server recognizes aliases and detects overlapping selections. Overlapping mailbox selections on the same service and bucket are rejected unless their scope, filters and mode are identical. Use one mailbox entry for shared access whenever possible. POP3 sessions to a shared mailbox use one process-local lock.
+
+Keep each object as a complete email, including headers, a blank separator and its MIME body. Use unique keys per delivery. Deliver writers and POP3 readers should use separate credentials. Nested keys with identical basenames represent separate messages. Objects ending in `/` and objects exactly equal to the configured prefix are skipped.
+
+### Maildrop modes
+
+| Mode | Committed deletion | Storage permissions | Local state |
+| --- | --- | --- | --- |
+| `direct` (default) | Deletes the listed object with an ETag-conditional request on `QUIT`. AWS S3 versioned buckets normally add a delete marker. | List bucket at the configured prefix, get/head objects, conditional delete | None |
+| `read-only` | Rejects `DELE`. | List and get objects | None |
+
+`DELE` marks a message in the transaction, `RSET` clears marks, and dropping the connection discards them. After authentication, the server follows all listing pages and assigns stable numbers for that session in modification-time and full-key order. UIDLs remain stable across restarts for unchanged objects. A changed ETag, size or listed modification time produces a different UIDL. For direct mode, the server checks the snapshot identity before deleting and sends `If-Match` so a changed ETag fails atomically. Providers may expose the same ETag for a replacement with the same content. Use unique keys and avoid overwriting them. A failed or partial direct update returns `-ERR`.
+
+Messages stream on demand. `LIST` and `STAT` can require reading the selected message bodies once per transaction to report exact CRLF octet counts. No message bodies or indexes are kept on disk. The `TOP`, `UIDL` and `CAPA` commands are supported.
+
+Archive, provider-metadata and local-spool modes are extension opportunities. Metadata/tag filters and aggregation of multiple sources into one mailbox are also currently unsupported.
+
+Legacy `s3Bucket`, `s3Endpoint`, `s3ForcePathStyle` and old mailbox-layout settings are rejected. Translate the old bucket and prefix to an explicit mailbox and use `read-only` unless you intend to grant remote delete permission. The old spool and index require no migration.
+
+## Listening and timeouts
+
+The native listener defaults to `127.0.0.1:5110`. Set `listen` to a host or an unbracketed IP address, including `::1` for IPv6, and set `port` separately. For listener settings, CLI flags override environment variables, which override JSON. `-config` takes precedence over `S3POP_CONFIG`. Run `-help` for flags and environment names.
+
+`idleTimeout` defaults to 600 seconds, `operationTimeout` to 300 seconds per command, and `shutdownTimeout` to a 30 second grace period. This version uses cleartext POP3. Keep the listener on loopback or use a private network and encrypted tunnel.
+
+## AWS S3 with SES email receiving
+
+1. Select an [SES email receiving region](https://docs.aws.amazon.com/general/latest/gr/ses.html), verify your domain in SES, and publish the required inbound MX record (for that region) and domain verification DNS records. Your DNS can be hosted by any provider. For this example use `us-east-1`.
+2. Create a private general-purpose S3 bucket in the same region, with Block Public Access enabled and ordinary S3-managed encryption (SSE-S3). Do not enable SES receipt-action client-side KMS encryption: the POP3 backend expects raw MIME and does not implement that decryption.
+3. Grant the SES service permission to deposit messages as described below. Create and activate a receipt rule set. For each mailbox, configure a recipient condition matching that envelope address and a Deliver to S3 action with bucket `my-email-bucket` and object key prefix `alice@example.com/` (include the slash). SES appends its own message identifier. Repeat for other recipients with distinct prefixes; a domain-wide rule with a single fixed prefix creates a shared inbox, not separate mailboxes. Review rule ordering and behavior for messages with multiple recipients.
+4. Create a separate runtime IAM principal with the permissions for your chosen mode. Prefer an execution role with short-lived credentials when supported by your environment, otherwise use a dedicated IAM user's access keys, not root or administrator credentials.
+5. Configure and start the POP3 server as described below.
+
+### SES delivery permission (S3 bucket policy)
+
+Example for classic SES receipt rules in the same account and region. Replace the bucket, region, account ID, rule set, and receipt rule name. Merge the statement into an existing bucket policy rather than replacing unrelated statements. Repeat with the correct resource and source ARN for additional rules.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowSesAliceDelivery",
+      "Effect": "Allow",
+      "Principal": {"Service": "ses.amazonaws.com"},
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::my-email-bucket/alice@example.com/*",
+      "Condition": {
+        "StringEquals": {
+          "AWS:SourceAccount": "123456789012",
+          "AWS:SourceArn": "arn:aws:ses:us-east-1:123456789012:receipt-rule-set/mail-rules:receipt-rule/alice"
+        }
+      }
+    }
+  ]
+}
+```
+
+If SES validates the S3 action with a test object or requires permissions outside the chosen prefix, check the actual object key/CloudTrail and adjust the policy narrowly as necessary; do not broaden the reader policy. Other arrangements (cross-account buckets, different regions, IAM role-based delivery or KMS) may need additional permissions. See [SES receiving permissions](https://docs.aws.amazon.com/ses/latest/dg/receiving-email-permissions.html) and [Deliver to S3 bucket](https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-s3.html).
+
+### POP3 reader IAM policy
+
+Attach this identity policy to the dedicated reader role or user. This example allows listing exactly the two configured recipient prefixes and reading objects beneath them.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListMailboxes",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::my-email-bucket",
+      "Condition": {
+        "StringEquals": {
+          "s3:prefix": ["alice@example.com/", "bob@example.com/"]
+        }
+      }
+    },
+    {
+      "Sid": "ReadMessages",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": [
+        "arn:aws:s3:::my-email-bucket/alice@example.com/*",
+        "arn:aws:s3:::my-email-bucket/bob@example.com/*"
+      ]
+    }
+  ]
+}
+```
+
+For one server per bucket, a simpler bucket-scoped policy can omit the ListBucket condition and use `arn:aws:s3:::my-email-bucket/*` for GetObject. Read-only mode needs no write permissions. Direct mode needs s3:DeleteObject on the selected object ARNs in addition to s3:GetObject, which covers HeadObject. Apply an IAM or bucket-policy condition requiring the If-Match header for direct-mode deletes. SSE-KMS storage may require additional KMS permissions; use SSE-S3 for this example. See [S3 IAM examples](https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-policies-s3.html).
+
+## Cloudflare Email Routing with R2
+
+Cloudflare Email Routing can hand an incoming message to an Email Worker. R2 alone does not accept incoming SMTP and routing does not automatically deposit raw emails in R2. The following is a minimal single-domain example; no outbound Email Sending subscription is required for this routing design. R2 and Workers usage limits and billing still apply.
+
+1. Add your domain to Cloudflare and enable Email Routing, following its DNS instructions. Review existing MX records before changing a domain's delivery provider.
+2. Create a private R2 bucket `my-email-bucket`. Leave public access disabled.
+3. Create a Worker with an email handler, and add an R2 bucket binding named `MAIL_BUCKET` pointing to that bucket (Dashboard: Worker settings/bindings, or Wrangler configuration below).
+4. Deploy the Worker. In Email Routing, configure explicit custom address rules for `alice@example.com` and `bob@example.com` to send to this Worker. Do not enable catch-all unless you intentionally handle it.
+5. In the R2 API token management page, create a token with **Object Read only**, scoped to this bucket. Copy the generated S3 Access Key ID, Secret Access Key and account endpoint. These are not a general Cloudflare API bearer token. The Worker writes through its R2 binding and does not need those credentials. The reader credential is bucket-scoped; keep each deployment accessible only to trusted clients.
+6. Configure the POP3 server with the R2 endpoint, path style, region `auto` and read-only mode for this mailbox.
+
+### Example Worker (index.js)
+
+Explicitly map accepted envelope recipients to safe fixed prefixes. Do not use the MIME To header, since it can differ from the delivered recipient (e.g. Bcc). Add aliases to the map deliberately if they should feed the same mailbox.
+
+```javascript
+const mailboxes = new Map([
+  ["alice@example.com", "alice@example.com"],
+  ["bob@example.com", "bob@example.com"],
+]);
+
+export default {
+  async email(message, env) {
+    const mailbox = mailboxes.get(message.to);
+    if (!mailbox) {
+      message.setReject("Unknown mailbox");
+      return;
+    }
+
+    const key = mailbox + "/" + crypto.randomUUID() + ".eml";
+    // Preserve the MIME bytes. Buffering also gives R2 a known body length.
+    const raw = await new Response(message.raw).arrayBuffer();
+    await env.MAIL_BUCKET.put(key, raw, {
+      httpMetadata: { contentType: "message/rfc822" },
+    });
+  },
+};
+```
+
+Example `wrangler.toml` (or configure the equivalent binding in the dashboard):
+
+```toml
+name = "mail-to-r2"
+main = "index.js"
+compatibility_date = "2026-11-26"
+
+[[r2_buckets]]
+binding = "MAIL_BUCKET"
+bucket_name = "my-email-bucket"
+```
+
+For Wrangler deployment, authenticate and run `npx wrangler deploy` from the directory containing these two files, then configure the email routes. This is a minimal example, not a production queue: it buffers the whole message in memory, uses one UUID per delivery invocation (retries may create duplicate objects), and awaits the write without swallowing errors. Test message sizes within Worker limits and confirm delivery failure behavior for your deployment before relying on it. For large messages, consider known-length streaming or a durable ingestion design. The example does not forward mail; use a separate test address before switching existing routes.
+
+See [Email Routing setup](https://developers.cloudflare.com/email-service/get-started/route-emails/), [email handler API](https://developers.cloudflare.com/email-service/api/route-emails/email-handler/), [R2 binding API](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/) and [R2 token setup](https://developers.cloudflare.com/r2/api/tokens/).
+
+
+Configure R2 under the chosen storage connection with its S3 API origin, `"region": "auto"` and `"pathStyle": true`. Select `"mode": "read-only"` for the mailbox. Use the S3 Access Key ID and Secret Access Key issued for the bucket, distinct from the Cloudflare API bearer token.
+
+## Docker
+
+The release image runs as the non-root `s3pop` user. The binary defaults to loopback, so set the container bind address explicitly while keeping the published host port on loopback. Make the mounted configuration readable by the container user. Pass a dedicated SDK credential file or explicitly selected environment variables. The stateless modes require no writable volume.
+
 ```bash
-./s3pop-server -config path/to/my/server-config.json -port 110
+docker run --rm -p 127.0.0.1:5110:5110 \
+  -e S3POP_LISTEN=0.0.0.0 \
+  -e AWS_SHARED_CREDENTIALS_FILE=/run/secrets/storage-credentials \
+  --mount type=bind,src="$PWD/server-config.json",dst=/etc/s3pop/config.json,readonly \
+  --mount type=bind,src="$PWD/storage-credentials",dst=/run/secrets/storage-credentials,readonly \
+  ghcr.io/arran4/s3pop-server:latest -config /etc/s3pop/config.json
 ```
-Use `./s3pop-server --help` to see all available command line arguments.
 
-### Docker
-Alternatively, you can use the official Docker image. You can pull the latest image with:
+Use a release that includes this configuration format or build a matching binary from the repository. The container connects to the storage endpoint from its own network namespace.
+
+## Validation
+
 ```bash
-docker pull ghcr.io/arran4/s3pop-server:latest
+go test ./...
+go test -race ./...
+go vet ./...
 ```
 
-Configuration can be passed via environment variables instead of (or overriding) the JSON configuration file:
-
-| Environment Variable | Description | Example |
-|---|---|---|
-| `S3POP_PORT` | The port the POP3 server will listen on (default 5110). | `110` |
-| `S3POP_S3_BUCKET` | The name of the S3 bucket to read emails from. | `my-email-bucket` |
-| `S3POP_S3_ENDPOINT` | Custom S3 endpoint URL (e.g. for Cloudflare R2). | `https://account-id.r2.cloudflarestorage.com` |
-| `S3POP_S3_FORCE_PATH_STYLE` | Force path style URLs for S3 operations (`true`/`false`). | `true` |
-| `S3POP_CONFIG` | Path to a custom JSON configuration file (defaults to `/etc/s3pop/server-config.json` in Docker if not overridden, or `./server-config.json` locally). | `/etc/s3pop3/server-config.json` |
-
-#### Docker Run Examples
-
-**Standard AWS S3**
-```bash
-docker run -d --rm --name s3pop-server -p 5110:5110 \
-  -e S3POP_S3_BUCKET="my-email-bucket" \
-  -e AWS_ACCESS_KEY_ID="your_access_key" \
-  -e AWS_SECRET_ACCESS_KEY="your_secret_key" \
-  -e AWS_REGION="us-east-1" \
-  ghcr.io/arran4/s3pop-server:latest
-```
-
-**Cloudflare R2**
-```bash
-docker run -d --rm --name s3pop-server -p 5110:5110 \
-  -e S3POP_S3_BUCKET="my-email-bucket" \
-  -e S3POP_S3_ENDPOINT="https://<ACCOUNT_ID>.r2.cloudflarestorage.com" \
-  -e S3POP_S3_FORCE_PATH_STYLE="true" \
-  -e AWS_ACCESS_KEY_ID="your_r2_access_key" \
-  -e AWS_SECRET_ACCESS_KEY="your_r2_secret_key" \
-  -e AWS_REGION="auto" \
-  ghcr.io/arran4/s3pop-server:latest
-```
-
-
-
-#### Docker Run Examples (with Docker Secrets / Mounts)
-
-**Standard AWS S3**
-```bash
-docker run -d --rm --name s3pop-server -p 5110:5110 \
-  -e S3POP_S3_BUCKET="my-email-bucket" \
-  -e AWS_REGION="us-east-1" \
-  -e AWS_SHARED_CREDENTIALS_FILE="/run/secrets/aws_credentials" \
-  -v ./my_aws_credentials:/run/secrets/aws_credentials:ro \
-  ghcr.io/arran4/s3pop-server:latest
-```
-
-**Cloudflare R2**
-```bash
-docker run -d --rm --name s3pop-server -p 5110:5110 \
-  -e S3POP_S3_BUCKET="my-email-bucket" \
-  -e S3POP_S3_ENDPOINT="https://<ACCOUNT_ID>.r2.cloudflarestorage.com" \
-  -e S3POP_S3_FORCE_PATH_STYLE="true" \
-  -e AWS_REGION="auto" \
-  -e AWS_SHARED_CREDENTIALS_FILE="/run/secrets/aws_credentials" \
-  -v ./my_r2_credentials:/run/secrets/aws_credentials:ro \
-  ghcr.io/arran4/s3pop-server:latest
-```
-
-#### Docker Compose Examples (with Credentials File)
-
-The AWS SDK for Go v2 supports the standard `AWS_SHARED_CREDENTIALS_FILE` environment variable ([see AWS SDK Docs](https://aws.github.io/aws-sdk-go-v2/docs/configuring-sdk/#environment-variables)). You can use this to securely mount and pass your AWS credentials without exposing them directly in your compose file.
-
-**Standard AWS S3**
-```yaml
-version: '3.8'
-
-services:
-  s3pop-server:
-    image: ghcr.io/arran4/s3pop-server:latest
-    ports:
-      - "5110:5110"
-    environment:
-      - S3POP_S3_BUCKET=my-email-bucket
-      - AWS_REGION=us-east-1
-      - AWS_SHARED_CREDENTIALS_FILE=/etc/s3pop/aws_credentials
-    volumes:
-      - ./my_aws_credentials:/etc/s3pop/aws_credentials:ro
-```
-
-**Cloudflare R2**
-```yaml
-version: '3.8'
-
-services:
-  s3pop-server:
-    image: ghcr.io/arran4/s3pop-server:latest
-    ports:
-      - "5110:5110"
-    environment:
-      - S3POP_S3_BUCKET=my-email-bucket
-      - S3POP_S3_ENDPOINT=https://<ACCOUNT_ID>.r2.cloudflarestorage.com
-      - S3POP_S3_FORCE_PATH_STYLE=true
-      - AWS_REGION=auto
-      - AWS_SHARED_CREDENTIALS_FILE=/etc/s3pop/aws_credentials
-    volumes:
-      - ./my_r2_credentials:/etc/s3pop/aws_credentials:ro
-```
-
-
-#### Docker Compose Examples (with Docker Secrets)
-
-Docker compose has native support for secrets which is the most secure way to pass credentials to containers.
-
-**Standard AWS S3**
-```yaml
-version: '3.8'
-
-services:
-  s3pop-server:
-    image: ghcr.io/arran4/s3pop-server:latest
-    ports:
-      - "5110:5110"
-    environment:
-      - S3POP_S3_BUCKET=my-email-bucket
-      - AWS_REGION=us-east-1
-      - AWS_SHARED_CREDENTIALS_FILE=/run/secrets/aws_credentials
-    secrets:
-      - source: aws_credentials
-        target: aws_credentials
-
-secrets:
-  aws_credentials:
-    file: ./my_aws_credentials
-```
-
-**Cloudflare R2**
-```yaml
-version: '3.8'
-
-services:
-  s3pop-server:
-    image: ghcr.io/arran4/s3pop-server:latest
-    ports:
-      - "5110:5110"
-    environment:
-      - S3POP_S3_BUCKET=my-email-bucket
-      - S3POP_S3_ENDPOINT=https://<ACCOUNT_ID>.r2.cloudflarestorage.com
-      - S3POP_S3_FORCE_PATH_STYLE=true
-      - AWS_REGION=auto
-      - AWS_SHARED_CREDENTIALS_FILE=/run/secrets/aws_credentials
-    secrets:
-      - source: aws_credentials
-        target: aws_credentials
-
-secrets:
-  aws_credentials:
-    file: ./my_r2_credentials
-```
-
-### Client Configuration
-Your client needs to be able to be setup to use separate user names and password for both the POP3 connection and the SMTP server, the app has been tested with Thunderbird and the Windows 10 mail client. 
-
-Configure the pop server to have host 127.0.0.1 with the same port as you set in the pop3 config. (If you cant set the port for your client you may need to change the config for the server to match what the client expects, this will usually be port 110).
-
-The username you use to connect to the POP3 server should be the key prefix (folder) you use in your S3 bucket to store email.
-
-For SMTP (sending) configuration, please refer to your email provider's documentation.
-
-
-
-
-# Todo in future
-- Enable to run as a service/ daemon
-- Better Docs
-- Multiple client support
-- IMAP Support?
+The automated suite uses local object-storage fixtures. For a real AWS or R2 smoke test, explicitly select a dedicated private test bucket and test credentials. Use read-only mode on any bucket containing real mail.

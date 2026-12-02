@@ -14,7 +14,7 @@ on:
       - 'test-*'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, closed]
-    branches: [main, master]
+    branches: [main, master, 's3pop/**']
   release:
     types: [published]
   workflow_dispatch:
@@ -258,6 +258,8 @@ jobs:
           cache: true
       - name: Test
         run: go test ./... -v
+      - name: Race test
+        run: go test -race ./...
 
   go-vet:
     name: Go vet
