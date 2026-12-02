@@ -1,12 +1,10 @@
-Usage of s3pop-server:
-  -config string
-        Path to the configuration file
-  -port int
-        Port to listen on (overrides config file and environment variables)
+Usage: s3pop-server [options]
 
-Environment Variables:
-  S3POP_CONFIG                 Path to the configuration file
-  S3POP_PORT                   Port to listen on
-  S3POP_S3_BUCKET              The S3 bucket to read emails from
-  S3POP_S3_ENDPOINT            The S3 endpoint to use
-  S3POP_S3_FORCE_PATH_STYLE    Force path style for S3
+  -config string     Server configuration JSON (default server-config.json)
+  -listen string     Bind host or IP address (native default 127.0.0.1)
+  -port int          Bind port (default 5110)
+  -hash-password     Read a password from stdin, print a bcrypt hash and exit
+
+Environment overrides: S3POP_CONFIG, S3POP_LISTEN, S3POP_PORT.
+Configure S3 connections, mailboxes and accounts in the JSON file.
+Maildrop modes: direct (default) and read-only.

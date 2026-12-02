@@ -1,6 +1,21 @@
 {
-    "port": 5110,
-    "s3Bucket": "your.mail.bucket.com",
-    "s3Endpoint": "https://your-account-id.r2.cloudflarestorage.com",
-    "s3ForcePathStyle": true
+  "storage": {
+    "default": {
+      "region": "us-east-1"
+    }
+  },
+  "mailboxes": {
+    "inbox": {
+      "bucket": "my-email-bucket",
+      "mode": "read-only"
+    }
+  },
+  "auth": {
+    "users": {
+      "reader": {
+        "mailbox": "inbox",
+        "passwordHash": "REPLACE_WITH_BCRYPT_HASH"
+      }
+    }
+  }
 }
