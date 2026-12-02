@@ -25,6 +25,7 @@ The stock example uses `read-only` as a safe starting point. When `mode` is omit
 | --- | --- |
 | `storage.<name>` | A named S3-compatible connection. Omit `endpoint` for AWS S3. Set `endpoint` to an HTTP(S) origin and `pathStyle` to suit a custom provider. |
 | `region`, `profile` | Optional connection settings. The default chain can supply an AWS region, with `us-east-1` as a fallback. An explicit `profile` selects a shared AWS profile. |
+| `caFile` | An optional PEM CA bundle for a private HTTPS storage endpoint. The server adds it to the system trust roots. |
 | `accessKeyEnv`, `secretKeyEnv`, `sessionTokenEnv` | Names of environment variables for per-connection static credentials. Set the first two together. An optional named token supports temporary credentials. Use this option or `profile` for a given connection. |
 | `conditionalDelete` | Defaults to true for standard AWS S3 and false for custom origins. Set to true on a custom provider only after verifying atomic `DeleteObject` with an ETag `If-Match` precondition there. |
 | `mailboxes.<name>` | A mailbox with a `bucket` and optional `storage` name. If one connection exists, `storage` can be omitted. |
@@ -64,11 +65,32 @@ Create the parent directory before starting the server and give the server accou
 
 The file records the service namespace, bucket, full key, ETag, size and last modification time for each committed deletion. A replacement with a changed identity is visible again. Use a new key for each delivery because the provider can expose identical identity fields for a reused key. State grows with committed deletions. Use a storage lifecycle policy if you also need to expire old source objects independently of POP3.
 
-## Listening and timeouts
+## Listening, TLS and timeouts
 
-The native listener defaults to `127.0.0.1:5110`. Set `listen` to a host or an unbracketed IP address, including `::1` for IPv6, and set `port` separately. For listener settings, CLI flags override environment variables, which override JSON. `-config` takes precedence over `S3POP_CONFIG`. Run `-help` for flags and environment names.
+The native listener defaults to `127.0.0.1:5110`. Set `listen` to a host or an unbracketed IP address, including `::1` for IPv6, and set `port` separately. For one listener, CLI flags override environment variables, which override JSON. `-config` takes precedence over `S3POP_CONFIG`. Run `-help` for flags and environment names.
 
-`idleTimeout` defaults to 600 seconds, `operationTimeout` to 300 seconds per command, and `shutdownTimeout` to a 30 second grace period. This version uses cleartext POP3. Keep the listener on loopback or use a private network and encrypted tunnel.
+To listen on several addresses, set `listeners` to entries such as `{"host":"127.0.0.1","port":5110}` and `{"host":"::1","port":5110}`. This setting replaces `listen` and `port` and their CLI and environment overrides. All listeners share the TLS policy and mailbox locks.
+
+Set `tls.mode` to `implicit` for POP3 over TLS or `stls` for clients that negotiate STARTTLS. Supply a PEM certificate chain via `tls.certFile` and the private key via `tls.keyFile`. See `server-config.tls.json.example`. Use a certificate your mail client trusts, covering the server name or IP. Both modes require TLS 1.2 or later. An STLS listener requires the upgrade before accepting `USER` or `PASS`. Select SSL/TLS in the client for implicit TLS or STARTTLS for STLS.
+
+A listener can run without TLS on numeric loopback addresses with configured authentication. For a non-loopback or hostname listener, use TLS. To run without TLS on a trusted network with configured accounts, explicitly set `allowCleartext` to `true`. S3 credential pass-through always requires TLS.
+
+`idleTimeout` defaults to 600 seconds, `operationTimeout` to 300 seconds per command, and `shutdownTimeout` to a 30 second grace period. Timeouts and shutdown disconnects discard pending POP3 deletions unless the session already entered UPDATE by issuing `QUIT`.
+
+### S3 credential pass-through
+
+Choose `s3-pass-through` explicitly and map each allowed S3 Access Key ID to a configured mailbox. Here `inbox` is a mailbox name from `mailboxes`.
+
+```json
+"auth": {
+  "type": "s3-pass-through",
+  "accessKeys": { "REPLACE_WITH_ACCESS_KEY_ID": "inbox" }
+}
+```
+
+Use the access key ID as the POP3 username and its secret access key as the POP3 password. Use a TLS listener and an HTTPS S3 endpoint. The server verifies the credentials with a signed listing scoped to the configured bucket and prefix. The scope must reject unsigned listing requests. All storage operations in the authenticated session use that key pair. This mode does not use saved AWS profiles, server credential variables or AWS STS. Keep service data private and scope the keys to the required bucket and prefix with only the permissions for the selected mode.
+
+One deployment selects either `configured` or `s3-pass-through` authentication. Configured authentication accepts an AWS role or session token through the SDK. The pass-through form accepts long-lived S3-compatible key pairs. Use configured authentication for temporary AWS credentials that also require a session token.
 
 ## AWS S3 with SES email receiving
 
@@ -199,18 +221,18 @@ Configure R2 under the chosen storage connection with its S3 API origin, `"regio
 
 ## Docker
 
-The release image runs as the non-root `s3pop` user. The binary defaults to loopback, so set the container bind address explicitly while keeping the published host port on loopback. Make the mounted configuration readable by the container user. Pass a dedicated SDK credential file or explicitly selected environment variables. The stateless modes require no writable volume.
+The release image runs as the non-root `s3pop` user and explicitly binds to `0.0.0.0` using `S3POP_LISTEN`. Keep the published host port on loopback in a local deployment. Start from `server-config.tls.json.example` and set its TLS files to `/run/s3pop-tls/server.pem` and `/run/s3pop-tls/server-key.pem`. Make the mounted files readable by the container user. Pass a dedicated SDK credential file or explicitly selected environment variables when using configured accounts. The stateless modes require no writable volume. When using `listeners`, clear the image's `S3POP_LISTEN` environment value.
 
 ```bash
-docker run --rm -p 127.0.0.1:5110:5110 \
-  -e S3POP_LISTEN=0.0.0.0 \
+docker run --rm -p 127.0.0.1:9950:5110 \
   -e AWS_SHARED_CREDENTIALS_FILE=/run/secrets/storage-credentials \
   --mount type=bind,src="$PWD/server-config.json",dst=/etc/s3pop/config.json,readonly \
+  --mount type=bind,src="$PWD/tls",dst=/run/s3pop-tls,readonly \
   --mount type=bind,src="$PWD/storage-credentials",dst=/run/secrets/storage-credentials,readonly \
   ghcr.io/arran4/s3pop-server:latest -config /etc/s3pop/config.json
 ```
 
-Use a release that includes this configuration format or build a matching binary from the repository. The container connects to the storage endpoint from its own network namespace.
+Connect the client to port `9950` on the Docker host using implicit TLS. Use a release that includes this configuration format or build a matching binary from the repository. The container connects to the storage endpoint from its own network namespace.
 
 ## Validation
 
@@ -220,4 +242,4 @@ go test -race ./...
 go vet ./...
 ```
 
-The automated suite uses local object-storage fixtures. For a real AWS or R2 smoke test, explicitly select a dedicated private test bucket and test credentials. Use read-only mode on any bucket containing real mail.
+The automated suite uses local object-storage fixtures. To opt into the MinIO integration test, set `S3POP_TEST_MINIO` to a local MinIO executable and run `go test -run TestLocalMinIO -count=1 ./...`. It starts an isolated service on loopback with a temporary data directory. For a real AWS or R2 smoke test, explicitly select a dedicated private test bucket and test credentials. Use read-only mode on any bucket containing real mail.

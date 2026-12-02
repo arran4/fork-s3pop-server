@@ -20,6 +20,8 @@ package backend
 */
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -42,6 +44,7 @@ import (
 // selected, are read from the named environment variables.
 type Config struct {
 	Endpoint          string `json:"endpoint"`
+	CAFile            string `json:"caFile"`
 	Region            string `json:"region"`
 	PathStyle         bool   `json:"pathStyle"`
 	Profile           string `json:"profile"`
@@ -65,12 +68,18 @@ func (c Config) Validate() error {
 				return errors.New("invalid endpoint port")
 			}
 		}
+		if aws.ToBool(c.ConditionalDelete) && strings.HasSuffix(strings.TrimSuffix(strings.ToLower(u.Hostname()), "."), ".r2.cloudflarestorage.com") {
+			return errors.New("R2 does not support conditional DeleteObject; use immutable or read-only")
+		}
 	}
 	if (c.AccessKeyEnv == "") != (c.SecretKeyEnv == "") || (c.SessionTokenEnv != "" && c.AccessKeyEnv == "") {
 		return errors.New("static credentials require both accessKeyEnv and secretKeyEnv")
 	}
 	if c.Profile != "" && c.AccessKeyEnv != "" {
 		return errors.New("profile cannot be combined with static credential variables")
+	}
+	if c.CAFile != "" && strings.HasPrefix(c.Endpoint, "http:") {
+		return errors.New("caFile requires HTTPS storage")
 	}
 	return nil
 }
@@ -104,6 +113,10 @@ func (c Config) CanDeleteConditionally() bool {
 // Client deliberately ignores SDK endpoint overrides so that the endpoint used
 // for all requests agrees with the configured mailbox identity.
 func (c Config) Client(ctx context.Context) (*s3.Client, error) {
+	client, err := c.httpClient()
+	if err != nil {
+		return nil, err
+	}
 	var options []func(*config.LoadOptions) error
 	if c.Region != "" {
 		options = append(options, config.WithRegion(c.Region))
@@ -127,7 +140,26 @@ func (c Config) Client(ctx context.Context) (*s3.Client, error) {
 	if cfg.Region == "" {
 		cfg.Region = "us-east-1"
 	}
-	return s3.NewFromConfig(cfg, c.apply), nil
+	return s3.NewFromConfig(cfg, c.clientOptions(client)), nil
+}
+
+// SessionClients builds clients using only the supplied access key pairs.
+// It never loads AWS configuration or consults ambient credential providers.
+func (c Config) SessionClients() (func(string, string) *s3.Client, error) {
+	client, err := c.httpClient()
+	if err != nil {
+		return nil, err
+	}
+	apply := c.clientOptions(client)
+	region := c.Region
+	if region == "" {
+		region = "us-east-1"
+	}
+	return func(accessKey, secret string) *s3.Client {
+		return s3.New(s3.Options{
+			Region: region, Credentials: credentials.NewStaticCredentialsProvider(accessKey, secret, ""),
+		}, apply)
+	}, nil
 }
 
 var s3HTTPClient = &http.Client{
@@ -140,15 +172,37 @@ var s3HTTPClient = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-func (c Config) apply(o *s3.Options) {
-	o.BaseEndpoint = nil
-	if c.Endpoint != "" {
-		o.BaseEndpoint = aws.String(strings.TrimSuffix(c.Endpoint, "/"))
+func (c Config) httpClient() (*http.Client, error) {
+	if c.CAFile == "" {
+		return s3HTTPClient, nil
 	}
-	o.UsePathStyle = c.PathStyle
-	o.ClientLogMode = 0
-	o.Logger = nil
-	o.HTTPClient = s3HTTPClient
+	certs, err := os.ReadFile(c.CAFile)
+	if err != nil {
+		return nil, errors.New("cannot read storage caFile")
+	}
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		return nil, errors.New("cannot load system root certificates for storage HTTPS")
+	}
+	if !roots.AppendCertsFromPEM(certs) {
+		return nil, errors.New("storage caFile must contain a PEM certificate")
+	}
+	transport := s3HTTPClient.Transport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
+	return &http.Client{Transport: transport, CheckRedirect: s3HTTPClient.CheckRedirect}, nil
+}
+
+func (c Config) clientOptions(client *http.Client) func(*s3.Options) {
+	return func(o *s3.Options) {
+		o.BaseEndpoint = nil
+		if c.Endpoint != "" {
+			o.BaseEndpoint = aws.String(strings.TrimSuffix(c.Endpoint, "/"))
+		}
+		o.UsePathStyle = c.PathStyle
+		o.ClientLogMode = 0
+		o.Logger = nil
+		o.HTTPClient = client
+	}
 }
 
 type Object struct {
@@ -161,6 +215,26 @@ type Object struct {
 type Store struct {
 	Client *s3.Client
 	Bucket string
+}
+
+// VerifyCredentials checks that listing the configured scope works signed
+// and that the same operation requires authentication on this endpoint.
+func (s Store) VerifyCredentials(ctx context.Context, prefix string) error {
+	probe := &s3.ListObjectsV2Input{
+		Bucket: aws.String(s.Bucket), Prefix: aws.String(prefix), MaxKeys: aws.Int32(1), EncodingType: types.EncodingTypeUrl,
+	}
+	page, err := s.Client.ListObjectsV2(ctx, probe)
+	if err != nil || page.IsTruncated == nil {
+		return errors.New("signed listing did not authenticate")
+	}
+	options := s.Client.Options()
+	options.Credentials = aws.AnonymousCredentials{}
+	_, err = s3.New(options).ListObjectsV2(ctx, probe)
+	var status interface{ HTTPStatusCode() int }
+	if !errors.As(err, &status) || (status.HTTPStatusCode() != http.StatusUnauthorized && status.HTTPStatusCode() != http.StatusForbidden) {
+		return errors.New("listing scope did not reject anonymous access")
+	}
+	return nil
 }
 
 func (s Store) List(ctx context.Context, prefix string, accept func(string) bool) ([]Object, error) {
