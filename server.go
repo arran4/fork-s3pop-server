@@ -23,6 +23,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -135,12 +136,17 @@ func serve(ctx context.Context, listeners []net.Listener, server *popServer, gra
 	case <-ctx.Done():
 	case acceptError = <-stopped:
 		remaining--
+		if ctx.Err() != nil && errors.Is(acceptError, net.ErrClosed) {
+			acceptError = nil
+		}
 	}
 	for _, listener := range listeners {
 		_ = listener.Close()
 	}
 	for range remaining {
-		<-stopped
+		if err := <-stopped; acceptError == nil && !errors.Is(err, net.ErrClosed) {
+			acceptError = err
+		}
 	}
 	done := make(chan struct{})
 	go func() {
