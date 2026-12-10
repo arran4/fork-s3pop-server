@@ -43,6 +43,7 @@ type mailboxSpec struct {
 	connection string
 	provider   backend.Config
 	mode       string
+	state      deletionState
 }
 
 var recipientSegment = regexp.MustCompile(`^[A-Za-z0-9_@+.-]+$`)
