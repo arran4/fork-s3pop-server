@@ -71,48 +71,77 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	address, err := cfg.address()
+	addresses, err := cfg.addresses()
 	if err != nil {
 		log.Fatal(err)
 	}
-	listener, err := net.Listen("tcp", address)
+	listeners, err := bindListeners(ctx, addresses)
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("S3 POP3 %s (%s, %s) listening on %s", version, commit, date, listener.Addr())
-	if err := serve(ctx, listener, server, time.Duration(cfg.ShutdownTimeout)*time.Second); err != nil {
+	for _, l := range listeners {
+		log.Printf("S3 POP3 %s (%s, %s) listening on %s", version, commit, date, l.Addr())
+	}
+	if err := serve(ctx, listeners, server, time.Duration(cfg.ShutdownTimeout)*time.Second); err != nil {
 		log.Fatal(err)
 	}
 }
 
+func bindListeners(ctx context.Context, addresses []string) ([]net.Listener, error) {
+	var listeners []net.Listener
+	var config net.ListenConfig
+	for _, address := range addresses {
+		listener, err := config.Listen(ctx, "tcp", address)
+		if err != nil {
+			for _, opened := range listeners {
+				_ = opened.Close()
+			}
+			return nil, err
+		}
+		listeners = append(listeners, listener)
+	}
+	return listeners, nil
+}
+
 // Stop accepting clients on shutdown and let existing transactions finish
 // within the configured grace period.
-func serve(ctx context.Context, listener net.Listener, server *popServer, grace time.Duration) error {
-	ctx, cancel := context.WithCancel(ctx)
+func serve(ctx context.Context, listeners []net.Listener, server *popServer, grace time.Duration) error {
+	clientCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
-	closed := make(chan struct{})
-	go func() {
-		<-ctx.Done()
-		_ = listener.Close()
-		close(closed)
-	}()
-
 	var clients sync.WaitGroup
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			if ctx.Err() == nil {
-				return err
-			}
-			break
-		}
-		clients.Add(1)
+	var active sync.Map
+	stopped := make(chan error, len(listeners))
+	for _, listener := range listeners {
 		go func() {
-			defer clients.Done()
-			server.handleClient(context.WithoutCancel(ctx), conn)
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					stopped <- err
+					return
+				}
+				active.Store(conn, struct{}{})
+				clients.Add(1)
+				go func() {
+					defer clients.Done()
+					defer active.Delete(conn)
+					server.handleClient(clientCtx, conn)
+				}()
+			}
 		}()
 	}
-	<-closed
+	var acceptError error
+	remaining := len(listeners)
+	select {
+	case <-ctx.Done():
+	case acceptError = <-stopped:
+		remaining--
+	}
+	for _, listener := range listeners {
+		_ = listener.Close()
+	}
+	for range remaining {
+		<-stopped
+	}
 	done := make(chan struct{})
 	go func() {
 		clients.Wait()
@@ -124,6 +153,11 @@ func serve(ctx context.Context, listener net.Listener, server *popServer, grace 
 	case <-done:
 	case <-timer.C:
 		log.Print("shutdown grace period expired")
+		cancel()
+		active.Range(func(key, _ any) bool {
+			_ = key.(net.Conn).Close()
+			return true
+		})
 	}
-	return nil
+	return acceptError
 }

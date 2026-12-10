@@ -8,3 +8,7 @@ Usage: s3pop-server [options]
 Environment overrides: S3POP_CONFIG, S3POP_LISTEN, S3POP_PORT.
 Configure S3 connections, mailboxes and accounts in the JSON file.
 Maildrop modes: direct (default), immutable (requires state.path), read-only.
+Authentication: configured (bcrypt accounts) or s3-pass-through (requires TLS).
+TLS modes: implicit or stls. Use tls.certFile and tls.keyFile for PEM files.
+Set listeners for multiple bind addresses. Use TLS on non-loopback listeners,
+or explicitly set allowCleartext for configured accounts on a trusted network.

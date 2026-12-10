@@ -50,8 +50,8 @@ var recipientSegment = regexp.MustCompile(`^[A-Za-z0-9_@+.-]+$`)
 var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 
 func resolveLayout(cfg mailboxConfig, connection backend.Config) (mailboxLayout, error) {
-	if !bucketName.MatchString(cfg.Bucket) || strings.Contains(cfg.Bucket, "..") {
-		return mailboxLayout{}, errors.New("bucket must be an S3 bucket name")
+	if !bucketName.MatchString(cfg.Bucket) || strings.Contains(cfg.Bucket, "..") || strings.HasSuffix(cfg.Bucket, "--x-s3") {
+		return mailboxLayout{}, errors.New("bucket must name a general-purpose S3-compatible bucket")
 	}
 	prefix := cfg.Prefix
 	if cfg.Recipient != "" {

@@ -28,6 +28,14 @@ type serverConfig struct {
 	Mailboxes        map[string]mailboxConfig  `json:"mailboxes"`
 	Auth             authConfig                `json:"auth"`
 	State            *stateConfig              `json:"state"`
+	TLS              *tlsSettings              `json:"tls"`
+	AllowCleartext   bool                      `json:"allowCleartext"`
+	Listeners        []listenerConfig          `json:"listeners"`
+}
+
+type listenerConfig struct {
+	Host string `json:"host"`
+	Port int    `json:"port"`
 }
 
 func parseConfig(data []byte) (serverConfig, error) {
@@ -35,11 +43,19 @@ func parseConfig(data []byte) (serverConfig, error) {
 	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
 		return serverConfig{}, errors.New("configuration must be a JSON object")
 	}
+	var single, multiple bool
 	for name := range fields {
 		switch strings.ToLower(name) {
 		case "s3bucket", "s3endpoint", "s3forcepathstyle", "usermode", "keydivider", "basepath":
 			return serverConfig{}, legacyConfigError()
+		case "listen", "port":
+			single = true
+		case "listeners":
+			multiple = true
 		}
+	}
+	if single && multiple {
+		return serverConfig{}, errors.New("listeners cannot be combined with top-level listen or port")
 	}
 	cfg := serverConfig{
 		Listen: "127.0.0.1", Port: defaultPort, ShutdownTimeout: 30,
@@ -52,6 +68,9 @@ func parseConfig(data []byte) (serverConfig, error) {
 			return serverConfig{}, err
 		}
 		return serverConfig{}, errors.New("configuration contains a value of the wrong type")
+	}
+	if multiple && len(cfg.Listeners) == 0 {
+		return serverConfig{}, errors.New("listeners must contain at least one entry")
 	}
 	return cfg, nil
 }
@@ -80,6 +99,12 @@ func loadConfig(path string) (serverConfig, error) {
 }
 
 func (cfg *serverConfig) applyListenOverrides(address string, port int) error {
+	if len(cfg.Listeners) > 0 {
+		if address != "" || port != 0 || os.Getenv("S3POP_LISTEN") != "" || os.Getenv("S3POP_PORT") != "" {
+			return errors.New("listeners cannot be combined with listen or port overrides")
+		}
+		return nil
+	}
 	if address == "" {
 		address = os.Getenv("S3POP_LISTEN")
 	}
@@ -101,14 +126,38 @@ func (cfg *serverConfig) applyListenOverrides(address string, port int) error {
 	return nil
 }
 
-func (cfg serverConfig) address() (string, error) {
-	if cfg.Port < 1 || cfg.Port > 65535 {
+func (l listenerConfig) address() (string, error) {
+	if l.Port < 1 || l.Port > 65535 {
 		return "", errors.New("port must be between 1 and 65535")
 	}
-	if cfg.Listen == "" || (net.ParseIP(cfg.Listen) == nil && strings.ContainsAny(cfg.Listen, "[]:/ \t\r\n")) {
+	if l.Host == "" || (net.ParseIP(l.Host) == nil && strings.ContainsAny(l.Host, "[]:/ \t\r\n")) {
 		return "", errors.New("listen must be a hostname or unbracketed IP address")
 	}
-	return net.JoinHostPort(cfg.Listen, strconv.Itoa(cfg.Port)), nil
+	return net.JoinHostPort(l.Host, strconv.Itoa(l.Port)), nil
+}
+
+func (cfg serverConfig) listenerConfigs() []listenerConfig {
+	if len(cfg.Listeners) > 0 {
+		return cfg.Listeners
+	}
+	return []listenerConfig{{Host: cfg.Listen, Port: cfg.Port}}
+}
+
+func (cfg serverConfig) addresses() ([]string, error) {
+	var addresses []string
+	seen := make(map[string]bool)
+	for _, l := range cfg.listenerConfigs() {
+		address, err := l.address()
+		if err != nil {
+			return nil, err
+		}
+		if seen[address] {
+			return nil, errors.New("duplicate listener address")
+		}
+		seen[address] = true
+		addresses = append(addresses, address)
+	}
+	return addresses, nil
 }
 
 func (cfg serverConfig) validateTimeouts() error {
@@ -122,10 +171,14 @@ func (cfg serverConfig) validateTimeouts() error {
 }
 
 func buildServer(ctx context.Context, cfg serverConfig) (*popServer, error) {
-	if _, err := cfg.address(); err != nil {
+	if _, err := cfg.addresses(); err != nil {
 		return nil, err
 	}
 	if err := cfg.validateTimeouts(); err != nil {
+		return nil, err
+	}
+	transport, err := cfg.transport()
+	if err != nil {
 		return nil, err
 	}
 	for name, connection := range cfg.Storage {
@@ -147,6 +200,7 @@ func buildServer(ctx context.Context, cfg serverConfig) (*popServer, error) {
 	return &popServer{
 		auth: auth, idleTimeout: time.Duration(cfg.IdleTimeout) * time.Second,
 		operationTimeout: time.Duration(cfg.OperationTimeout) * time.Second,
+		transport:        transport,
 	}, nil
 }
 

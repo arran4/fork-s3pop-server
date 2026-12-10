@@ -1,0 +1,26 @@
+{
+  "tls": {
+    "mode": "implicit",
+    "certFile": "/run/s3pop-tls/server.pem",
+    "keyFile": "/run/s3pop-tls/server-key.pem"
+  },
+  "storage": {
+    "default": {
+      "region": "us-east-1"
+    }
+  },
+  "mailboxes": {
+    "inbox": {
+      "bucket": "my-email-bucket",
+      "mode": "read-only"
+    }
+  },
+  "auth": {
+    "users": {
+      "reader": {
+        "mailbox": "inbox",
+        "passwordHash": "REPLACE_WITH_BCRYPT_HASH"
+      }
+    }
+  }
+}

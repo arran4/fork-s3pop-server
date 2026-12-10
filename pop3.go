@@ -20,21 +20,23 @@ type popServer struct {
 	auth             authenticator
 	idleTimeout      time.Duration
 	operationTimeout time.Duration
+	transport        popTransport
 	locks            sync.Map
 	sessionID        atomic.Uint64
 }
 
 type pop3Session struct {
-	server  *popServer
-	conn    net.Conn
-	reader  *bufio.Reader
-	writer  *bufio.Writer
-	id      uint64
-	pending string
-	drop    maildropSnapshot
-	release func()
-	deleted []bool
-	sizes   []messageSize
+	server    *popServer
+	conn      net.Conn
+	reader    *bufio.Reader
+	writer    *bufio.Writer
+	id        uint64
+	pending   string
+	drop      maildropSnapshot
+	release   func()
+	deleted   []bool
+	sizes     []messageSize
+	encrypted bool
 }
 
 type messageSize struct {
@@ -53,14 +55,22 @@ func (s *popServer) handleClient(ctx context.Context, conn net.Conn) {
 			session.release()
 		}
 	}()
-	if err := conn.SetWriteDeadline(time.Now().Add(s.operationTimeout)); err != nil {
+	if s.transport.mode == "implicit" {
+		op, cancel := context.WithTimeout(ctx, s.operationTimeout)
+		err := session.upgradeTLS(op)
+		cancel()
+		if err != nil {
+			return
+		}
+	}
+	if err := session.conn.SetWriteDeadline(time.Now().Add(s.operationTimeout)); err != nil {
 		return
 	}
 	if session.line("+OK S3 POP3 ready") != nil || session.writer.Flush() != nil {
 		return
 	}
 	for {
-		if err := conn.SetReadDeadline(time.Now().Add(s.idleTimeout)); err != nil {
+		if err := session.conn.SetReadDeadline(time.Now().Add(s.idleTimeout)); err != nil {
 			return
 		}
 		raw, err := session.reader.ReadSlice('\n')
@@ -68,7 +78,7 @@ func (s *popServer) handleClient(ctx context.Context, conn net.Conn) {
 			return
 		}
 		deadline := time.Now().Add(s.operationTimeout)
-		if err := conn.SetWriteDeadline(deadline); err != nil {
+		if err := session.conn.SetWriteDeadline(deadline); err != nil {
 			return
 		}
 		if len(raw) > maxCommandLength || !strings.HasSuffix(string(raw), eol) {
@@ -80,7 +90,13 @@ func (s *popServer) handleClient(ctx context.Context, conn net.Conn) {
 		op, cancel := context.WithDeadline(ctx, deadline)
 		quit, err := session.command(op, string(raw[:len(raw)-len(eol)]))
 		cancel()
-		if err != nil || session.writer.Flush() != nil || quit {
+		if err != nil || session.writer.Flush() != nil {
+			return
+		}
+		if quit {
+			if session.encrypted {
+				_ = session.conn.Close()
+			}
 			return
 		}
 	}
@@ -105,13 +121,21 @@ func (s *pop3Session) command(ctx context.Context, line string) (bool, error) {
 		if len(args) != 0 {
 			return false, s.line("-ERR invalid arguments")
 		}
-		return false, s.line("+OK Capability list follows\r\nTOP\r\nUIDL\r\nUSER\r\n.")
+		return false, s.capa()
+	case "STLS":
+		if len(args) != 0 {
+			return false, s.line("-ERR invalid arguments")
+		}
+		return s.stls(ctx)
 	case "QUIT":
 		if len(args) != 0 {
 			return false, s.line("-ERR invalid arguments")
 		}
 		return true, s.quit(ctx)
 	case "USER":
+		if !s.authAllowed() {
+			return false, s.line("-ERR TLS required")
+		}
 		if s.drop != nil {
 			return false, s.line("-ERR command not valid in TRANSACTION")
 		}
@@ -121,6 +145,9 @@ func (s *pop3Session) command(ctx context.Context, line string) (bool, error) {
 		s.pending = args[0]
 		return false, s.line("+OK send password")
 	case "PASS":
+		if !s.authAllowed() {
+			return false, s.line("-ERR TLS required")
+		}
 		if s.drop != nil || username == "" {
 			return false, s.line("-ERR send USER before PASS")
 		}
