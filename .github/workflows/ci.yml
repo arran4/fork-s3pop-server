@@ -5,7 +5,7 @@ name: CI/CD
 
 on:
   push:
-    branches: [main, master]
+    branches: ['**']
     tags:
       - 'v*'
       - 'v*.*.*'
@@ -14,7 +14,6 @@ on:
       - 'test-*'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, closed]
-    branches: [main, master, 's3pop/**']
   release:
     types: [published]
   workflow_dispatch:
